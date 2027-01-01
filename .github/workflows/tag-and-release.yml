@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# Runs after each merge. Tests the top of main, tags it with the next version,
+# and makes a release with the two ROMs and the source.
+#
+# The version comes from the commits since the last tag: "feat:" raises the
+# minor version, "fix:" the patch version, and a breaking change ("feat!:" or
+# a BREAKING CHANGE footer) the major version. When no commit asks for a
+# release, nothing is tagged. Without any tag the version is not found, so the
+# first commit has the tag v0.0.0.
+name: Tag and Release
+
+on:
+  push:
+    branches: [ main ]
+  schedule:
+    - cron: "17 8 20 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One release at a time. Of the runs that wait, GitHub keeps the newest, which
+# has the commits of the others.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # The version is counted from the tags and commits.
+          fetch-depth: 0
+
+      # Only calculates. The tag comes with the release, after the tests.
+      - name: Find the next version
+        id: next
+        uses: mathieudutour/github-tag-action@a22cf08638b34d5badda920f9daf6e72c477b07b # v6.2
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          release_branches: main
+          default_bump: false
+          dry_run: true
+
+      - name: Setup bazel
+        if: ${{ steps.next.outputs.new_tag != '' }}
+        uses: bazel-contrib/setup-bazel@0.19.0
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}
+          repository-cache: true
+
+      - name: Test
+        if: ${{ steps.next.outputs.new_tag != '' }}
+        run: |
+          bazel test //...
+          cd integration && bazel test //...
+
+      - name: Build the release
+        if: ${{ steps.next.outputs.new_tag != '' }}
+        env:
+          TAG: ${{ steps.next.outputs.new_tag }}
+          VERSION: ${{ steps.next.outputs.new_version }}
+        run: |
+          set -o errexit -o nounset -o pipefail
+          bazel build //roms:boot_rom //roms:keyboard_rom
+          mkdir -p dist
+          cp bazel-bin/roms/{boot.bin,keyboard.bin,keyboard.lst} dist/
+          git archive --format=tar.gz --prefix="tim011-rom-${VERSION}/" \
+            --output="dist/tim011-rom-${VERSION}.tar.gz" HEAD
+          (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+
+      # gh uploads the files to a draft, and then publishes it, which makes the
+      # tag. So a failure leaves no tag, and the job can run again.
+      - name: Create the release
+        if: ${{ steps.next.outputs.new_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.next.outputs.new_tag }}
+        run: |
+          gh release create "${TAG}" dist/* --target "${GITHUB_SHA}" \
+            --title "${TAG}" --generate-notes

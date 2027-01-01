@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# The simulator, without any dependency on a browser.
+rust_library(
+    name = "sim",
+    srcs = glob(["src/*.rs"]),
+    crate_name = "tim011",
+    # The simulator is too slow for real time without optimization, and
+    # somebody may forget "-c opt".
+    rustc_flags = ["-Copt-level=3"],
+)
+
+rust_test(
+    name = "sim_test",
+    size = "small",
+    crate = ":sim",
+)
+
+# Checks the clock cycles of every instruction against the manual.
+rust_test(
+    name = "timing_test",
+    size = "small",
+    srcs = ["tests/timing_test.rs"],
+    deps = [":sim"],
+)

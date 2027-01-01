@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# The key table of the keyboard specification is also test data.
+exports_files(["keyboard-rom-spec.md"])

@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""New ROMs for the TIM-011 computer, and the simulator that tests them."""
+
+module(
+    name = "tim011_rom",
+    version = "0.0.0",
+    bazel_compatibility = [">=8.0.0"],
+)
+
+bazel_dep(name = "rules_rust", version = "0.74.0")
+
+bazel_dep(name = "buildifier_prebuilt", version = "10.3.0.2", dev_dependency = True)
+bazel_dep(name = "hermetic_cc_toolchain", version = "4.3.0", dev_dependency = True)
+
+# A module that uses this one brings toolchains of its own.
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust", dev_dependency = True)
+rust.toolchain(
+    edition = "2021",
+    versions = ["1.90.0"],
+)
+use_repo(rust, "rust_toolchains")
+
+register_toolchains(
+    "@rust_toolchains//:all",
+    dev_dependency = True,
+)
+
+# rustc links through a C toolchain, and this one does not need a compiler
+# on the host.
+zig = use_extension(
+    "@hermetic_cc_toolchain//toolchain:ext.bzl",
+    "toolchains",
+    dev_dependency = True,
+)
+use_repo(zig, "zig_sdk")
+
+register_toolchains(
+    "@zig_sdk//toolchain:linux_amd64_gnu.2.28",
+    dev_dependency = True,
+)
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+# The compiler, assembler and linker of the boot ROM, prebuilt for Linux.
+# See //third_party/sdcc:LICENSE.
+http_archive(
+    name = "sdcc",
+    build_file = "//third_party/sdcc:sdcc.BUILD",
+    integrity = "sha256-lnezCijgBk5N3GZl8Nt1587AsdaWwUch80q4VU/Lrc8=",
+    strip_prefix = "sdcc-4.3.0",
+    type = "tar.bz2",
+    urls = ["https://downloads.sourceforge.net/project/sdcc/sdcc-linux-amd64/4.3.0/sdcc-4.3.0-amd64-unknown-linux2.5.tar.bz2"],
+)

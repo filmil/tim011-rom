@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+_SDCC = "@sdcc//:bin/sdcc"
+
+_SDAS = "@sdcc//:bin/sdasz80"
+
+_SDLD = "@sdcc//:bin/sdldz80"
+
+# Makes a ROM image from an Intel hex file.
+rust_binary(
+    name = "ihx2rom",
+    srcs = ["ihx2rom.rs"],
+)
+
+rust_test(
+    name = "ihx2rom_test",
+    size = "small",
+    crate = ":ihx2rom",
+)
+
+genrule(
+    name = "boot_c",
+    srcs = ["boot/boot.c"],
+    outs = ["boot_obj/boot.rel"],
+    cmd = "$(execpath {}) -mz180 -c $< -o $@".format(_SDCC),
+    tools = [
+        _SDCC,
+        "@sdcc//:tools",
+    ],
+)
+
+genrule(
+    name = "boot_crt0",
+    srcs = ["boot/crt0.s"],
+    outs = ["boot_obj/crt0.rel"],
+    cmd = "cp $< $(RULEDIR)/boot_obj/crt0.s && $(execpath {}) -plosgffw $@ $(RULEDIR)/boot_obj/crt0.s".format(_SDAS),
+    tools = [_SDAS],
+)
+
+# The reset code and vectors from 0000h, the rest from 0100h; the variables and the stack in the RAM at the top of
+# the address space.
+genrule(
+    name = "boot_ihx",
+    srcs = [
+        "boot_obj/crt0.rel",
+        "boot_obj/boot.rel",
+    ],
+    outs = [
+        "boot.ihx",
+        "boot.map",
+    ],
+    cmd = "$(execpath {}) -n -m -w -i -b _CODE=0x0100 -b _DATA=0xff01 $(execpath boot.ihx) $(execpath boot_obj/crt0.rel) $(execpath boot_obj/boot.rel)".format(_SDLD),
+    tools = [_SDLD],
+)
+
+# The boot ROM, 8192 bytes.
+genrule(
+    name = "boot_rom",
+    srcs = ["boot.ihx"],
+    outs = ["boot.bin"],
+    cmd = "$(execpath :ihx2rom) $< 8192 $@",
+    tools = [":ihx2rom"],
+)
+
+# Starts the simulator with the boot ROM and diskettes of its own.
+rust_test(
+    name = "boot_test",
+    size = "small",
+    srcs = ["boot_test.rs"],
+    data = [":boot_rom"],
+    env = {"BOOT_ROM": "$(rootpath :boot_rom)"},
+    deps = ["//sim"],
+)
+
+# An assembler for the CDP1802.
+rust_binary(
+    name = "asm1802",
+    srcs = ["asm1802.rs"],
+)
+
+rust_test(
+    name = "asm1802_test",
+    size = "small",
+    crate = ":asm1802",
+)
+
+# The keyboard ROM, written from docs/keyboard-rom-spec.md: keyboard.bin,
+# 4096 bytes, and its listing.
+genrule(
+    name = "keyboard_rom",
+    srcs = ["keyboard/keyboard.asm"],
+    outs = [
+        "keyboard.bin",
+        "keyboard.lst",
+    ],
+    cmd = "$(execpath :asm1802) $(execpath keyboard/keyboard.asm) 4096 $(execpath keyboard.bin) $(execpath keyboard.lst)",
+    tools = [":asm1802"],
+)
+
+rust_test(
+    name = "keyboard_test",
+    size = "medium",
+    srcs = ["keyboard_test.rs"],
+    data = [
+        ":keyboard.bin",
+        "//docs:keyboard-rom-spec.md",
+    ],
+    env = {
+        "KEYBOARD_ROM": "$(rootpath :keyboard.bin)",
+        "KEYBOARD_SPEC": "$(rootpath //docs:keyboard-rom-spec.md)",
+    },
+    deps = ["//sim"],
+)

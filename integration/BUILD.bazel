@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rules_rust//rust:defs.bzl", "rust_test")
+
+# Starts the simulator with both ROMs.
+rust_test(
+    name = "start_test",
+    size = "small",
+    srcs = ["start_test.rs"],
+    data = [
+        "@tim011_rom//roms:boot.bin",
+        "@tim011_rom//roms:keyboard.bin",
+    ],
+    env = {
+        "BOOT_ROM": "$(rootpath @tim011_rom//roms:boot.bin)",
+        "KEYBOARD_ROM": "$(rootpath @tim011_rom//roms:keyboard.bin)",
+    },
+    deps = ["@tim011_rom//sim"],
+)
