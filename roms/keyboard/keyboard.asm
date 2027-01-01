@@ -40,7 +40,7 @@ RF   = 15   ; .0 the byte sent or received, .1 the parity bit to send (bit 7)
 
 CAPS = 84           ; the key number of CAPS: row 10, bit 4
 SCAN_IDLE = 291     ; the wait at the end of a scan, in 8-cycle steps
-SCAN_TX = 255       ; the same after a code, which takes 36 steps
+SCAN_TX = 257       ; the same after a code, which takes 34 steps
 
 ; Waste 2, 4 or 8 machine cycles.
 .macro P2
@@ -133,7 +133,8 @@ d\@:
 ; computer is checked just before the start bit: a command that begins later
 ; ends after the code, and rx_after_tx catches its start bit. TX ends as the
 ; stop bit begins, so that the check of RZ after it comes soon enough: the
-; start bit of a command can come 10 bits after the low line began.
+; 00h is low for 10 bits, so the start bit of a command can come 11 bits
+; (286 cycles) after the low line began. The check comes after 273.
 .macro TX
         LDI 0
         PLO RZ
@@ -298,6 +299,7 @@ sc_up:  INC RID
         GLO RMAT
         XRI 13
         BNZ sc_row
+        .assert hi($ - 1), hi(sc_row) ; the short branches of the scan
         POLL
         MODIFIER 3, 04h, 1      ; SHIFT
         MODIFIER 11, 80h, 1     ; SHIFT
