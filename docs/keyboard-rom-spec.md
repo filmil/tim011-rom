@@ -195,6 +195,8 @@ With both Shift and Ctl, the code is the one for Shift.
 
 "None" means that the key sends nothing.
 Caps lock sends nothing; it changes the state and the LED.
+With Ctl held and Shift not held, CAPS changes nothing, neither the state nor the LED.
+With Shift held, also together with Ctl, it changes both.
 
 Row 4 bit 2 and row 12 bit 3 have no key either.
 The program treats them as keys that send nothing.

@@ -16,7 +16,8 @@
 //! & | ^ << >>`, parentheses, `lo(x)`, `hi(x)` and `$`, the address of the
 //! statement.
 //!
-//! Directives: `.org N`, `.align N` or `.align N, FILL`, `.db` and `.dw` with lists, `.fill N,
+//! Directives: `.org N`, `.align N` or `.align N, FILL`, `.assert A, B`
+//! (A must equal B), `.db` and `.dw` with lists, `.fill N,
 //! V`, `NAME = EXPR` or `.equ NAME, EXPR`, and macros:
 //!
 //! ```text
@@ -226,11 +227,7 @@ fn expand_line(
         out.push(line);
         return Ok(());
     };
-    let args: Vec<String> = rest.trim_start()[mnemonic.len()..]
-        .split(',')
-        .map(|a| a.trim().to_string())
-        .filter(|a| !a.is_empty())
-        .collect();
+    let args = operands(&rest.trim_start()[mnemonic.len()..]);
     if args.len() != m.params.len() {
         return Err(format!(
             "line {}: {mnemonic} takes {} arguments",
@@ -486,6 +483,23 @@ fn operands(text: &str) -> Vec<String> {
     out
 }
 
+/// A value for one byte, -128 to 255.
+fn byte(v: i64) -> Result<u8, String> {
+    if (-128..=255).contains(&v) {
+        Ok(v as u8)
+    } else {
+        Err(format!("{v} does not fit a byte"))
+    }
+}
+
+/// Sets a symbol with `=` or `.equ`; in the first pass it must be new.
+fn define(symbols: &mut HashMap<String, i64>, name: &str, v: i64, pass: u32) -> Result<(), String> {
+    if symbols.insert(name.to_string(), v).is_some() && pass == 1 {
+        return Err(format!("{name} is defined twice"));
+    }
+    Ok(())
+}
+
 /// The output of an assembly.
 pub struct Output {
     /// The ROM image.
@@ -513,6 +527,10 @@ pub fn assemble(source: &str, size: usize) -> Result<Output, String> {
                 if pass == 1 && symbols.insert(label.to_string(), here).is_some() {
                     return Err(err(line, format!("{label} is defined twice")));
                 }
+                if pass == 2 && symbols.get(label) != Some(&here) {
+                    // A forward symbol in .org, .align, .fill or = moved it.
+                    return Err(err(line, format!("{label} moved between the passes")));
+                }
             }
             let rest = rest.trim();
             if rest.is_empty() {
@@ -528,7 +546,7 @@ pub fn assemble(source: &str, size: usize) -> Result<Output, String> {
                 let name = name.trim();
                 if name.chars().all(|c| c.is_alphanumeric() || c == '_') {
                     let v = ev.eval(expr).map_err(|e| err(line, e))?;
-                    symbols.insert(name.to_string(), v);
+                    define(&mut symbols, name, v, pass).map_err(|e| err(line, e))?;
                     continue;
                 }
             }
@@ -556,7 +574,8 @@ pub fn assemble(source: &str, size: usize) -> Result<Output, String> {
                     match ops.get(1) {
                         // A fill byte, such as NOP, for code that runs into it.
                         Some(f) => {
-                            bytes = vec![ev.eval(f).map_err(|e| err(line, e))? as u8; gap as usize]
+                            let f = ev.eval(f).map_err(|e| err(line, e))?;
+                            bytes = vec![byte(f).map_err(|e| err(line, e))?; gap as usize];
                         }
                         None => {
                             here += gap;
@@ -569,7 +588,18 @@ pub fn assemble(source: &str, size: usize) -> Result<Output, String> {
                         return Err(err(line, ".equ takes a name and a value"));
                     }
                     let v = ev.eval(&ops[1]).map_err(|e| err(line, e))?;
-                    symbols.insert(ops[0].clone(), v);
+                    define(&mut symbols, &ops[0], v, pass).map_err(|e| err(line, e))?;
+                    continue;
+                }
+                ".ASSERT" => {
+                    if ops.len() != 2 {
+                        return Err(err(line, ".assert takes two values"));
+                    }
+                    let a = ev.eval(&ops[0]).map_err(|e| err(line, e))?;
+                    let b = ev.eval(&ops[1]).map_err(|e| err(line, e))?;
+                    if pass == 2 && a != b {
+                        return Err(err(line, format!("{a:X}h is not {b:X}h")));
+                    }
                     continue;
                 }
                 ".DB" => {
@@ -597,7 +627,7 @@ pub fn assemble(source: &str, size: usize) -> Result<Output, String> {
                     if n < 0 {
                         return Err(err(line, "a negative count"));
                     }
-                    bytes = vec![v as u8; n as usize];
+                    bytes = vec![byte(v).map_err(|e| err(line, e))?; n as usize];
                 }
                 _ => {
                     let &(_, op, kind, c) = OPS
@@ -766,6 +796,35 @@ mod tests {
             &asm(".db 1\n.align 4\n.db 2\n.align 4, 0C4h\n.db 3")[..9],
             &[1, 0xff, 0xff, 0xff, 2, 0xc4, 0xc4, 0xc4, 3]
         );
+    }
+
+    #[test]
+    fn refuses_a_symbol_defined_twice() {
+        assert!(assemble("N = 1\nN = 2", 16).is_err());
+        assert!(assemble("x: .db 1\nx = 2", 16).is_err());
+    }
+
+    #[test]
+    fn refuses_a_label_that_moves_between_the_passes() {
+        assert!(assemble(".org later\nhere: .db 1\nlater = 4", 16).is_err());
+    }
+
+    #[test]
+    fn refuses_a_fill_that_does_not_fit_a_byte() {
+        assert!(assemble(".fill 2, 300", 16).is_err());
+        assert!(assemble(".db 1\n.align 4, 300", 16).is_err());
+    }
+
+    #[test]
+    fn checks_assertions() {
+        assert!(assemble("a: .db 1\n.assert $, 1", 16).is_ok());
+        assert!(assemble("a: .db 1\n.assert $, 2", 16).is_err());
+    }
+
+    #[test]
+    fn passes_quoted_commas_to_macros() {
+        let s = ".macro two a, b\n .db \\a, \\b\n.endm\n two ',', 3";
+        assert_eq!(&asm(s)[..2], &[b',', 3]);
     }
 
     #[test]

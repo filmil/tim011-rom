@@ -39,8 +39,8 @@ RID  = 14   ; X: RID.1 is the page of the identity table, so M(RID) = RID.0
 RF   = 15   ; .0 the byte sent or received, .1 the parity bit to send (bit 7)
 
 CAPS = 84           ; the key number of CAPS: row 10, bit 4
-SCAN_IDLE = 317     ; the wait at the end of a scan, in 8-cycle steps
-SCAN_TX = 281       ; the same after a code, which takes 36 steps
+SCAN_IDLE = 291     ; the wait at the end of a scan, in 8-cycle steps
+SCAN_TX = 255       ; the same after a code, which takes 36 steps
 
 ; Waste 2, 4 or 8 machine cycles.
 .macro P2
@@ -131,7 +131,9 @@ d\@:
 
 ; Send RF.0 with the parity bit in bit 7 of RF.1. The line from the
 ; computer is checked just before the start bit: a command that begins later
-; ends after the code, and rx_after_tx catches its start bit.
+; ends after the code, and rx_after_tx catches its start bit. TX ends as the
+; stop bit begins, so that the check of RZ after it comes soon enough: the
+; start bit of a command can come 10 bits after the low line began.
 .macro TX
         LDI 0
         PLO RZ
@@ -159,8 +161,6 @@ tk\@:   P4
         P8
         P8
         REQ
-        SEX RID
-        TXS
 .endm
 
 ; One received bit into bit 7 of reg, after a shift: 26 cycles, with the
@@ -221,13 +221,6 @@ main:   REQ                     ; the line to the computer is idle
         DELAY 4992
         SOUND 1
         DELAY 26624             ; FFh goes out 0.76 s after power-on
-idle:   B1 idle                 ; wait for an idle line
-        LDI 0FFh
-        PLO RF
-        LDI 0
-        PHI RF
-        .align 256, 0C4h        ; NOP: the short branches of TX stay in one page
-        TX
         LDI 0BDh                ; caps lock on, LINE lit, not locked
         PHI RSET
         LDI 29h                 ; the settings of command A9h
@@ -242,6 +235,15 @@ idle:   B1 idle                 ; wait for an idle line
         PLO RSND
         LDI 80h                 ; a count that no scan gives, so that keys
         PHI RPRV                ; held at the start are not new
+        LDI 0FFh
+        PLO RF
+        LDI 0
+        PHI RF
+        .align 256, 0C4h        ; NOP: the short branches of TX stay in one page
+idle:   B1 idle                 ; wait for an idle line
+        TX
+        GLO RZ                  ; a command during the FFh
+        LBNZ rx_after_tx
 
 ; ----------------------------------------------------------------- scan
 
@@ -257,7 +259,8 @@ scan:   LDI 0
         PLO RTAB
         LDI hi(masks)
         PHI RTAB
-        .align 64, 0C4h         ; NOP: the short branches stay in one page
+        LBR sc_row
+        .align 64               ; the short branches stay in one page
 sc_row: POLL
 sc_rd:  LDN RMAT                ; read until two reads agree
         XRI 0FFh
@@ -287,6 +290,7 @@ sc_bit: GLO RBIT                ; count them, and add their numbers
         ADD
         PLO RNOW
 sc_up:  INC RID
+        POLL                    ; a row with all its keys down is long
         DEC RCNT
         GLO RCNT
         BNZ sc_bit
@@ -294,6 +298,7 @@ sc_up:  INC RID
         GLO RMAT
         XRI 13
         BNZ sc_row
+        POLL
         MODIFIER 3, 04h, 1      ; SHIFT
         MODIFIER 11, 80h, 1     ; SHIFT
         MODIFIER 12, 10h, 2     ; CTL
@@ -356,6 +361,10 @@ se_check:                       ; check that key D is down
         GLO RD
         XRI CAPS
         LBNZ nk_code
+        GHI RLCK                ; not with Ctl alone
+        ANI 3
+        XRI 2
+        LBZ nk_rpt
         GHI RSET                ; CAPS changes caps lock
         XRI 80h
         PHI RSET
@@ -378,12 +387,18 @@ nk_found:                       ; its code is RF.0
         PLO RLCK
         LBR nk_rpt
 nk_send:
+        GHI RKEY                ; a code that waits goes first
+        XRI 0FFh
+        LBNZ nk_rpt
         GLO RF
         PHI RKEY
         GLO RSET                ; the beep: the hardware tone for one scan
         ANI 08h
         LBZ nk_rpt
-        GHI RSND
+        GHI RSND                ; not during a bell or its gap
+        LBNZ nk_rpt
+        GLO RSND
+        ANI 80h
         LBNZ nk_rpt
         LDI 2                   ; the tick below takes one at once
         PHI RSND
@@ -474,7 +489,10 @@ rp_high:
         GLO RF
         SMI 0FAh
         LBDF keys_done
-rp_yes: GLO RF
+rp_yes: GHI RKEY                ; a code that waits goes first
+        XRI 0FFh
+        LBNZ keys_done
+        GLO RF
         PHI RKEY
         LBR keys_done
 rp_many:                        ; keys held at the start stay blocked
@@ -545,6 +563,19 @@ led_caps:
         GHI RKEY
         XRI 0FFh
         LBZ no_tx
+        GHI RSET                ; locked since the code was found: keep it
+        ANI 1
+        LBNZ tx_code
+        GLO RLCK
+        XRI 0FFh
+        LBNZ tx_drop
+        GHI RKEY
+        PLO RLCK
+tx_drop:
+        LDI 0FFh
+        PHI RKEY
+        LBR no_tx
+tx_code:
         GHI RKEY
         PLO RF
         PLO RTAB
@@ -618,6 +649,9 @@ lk_go:  PLO RTAB
 rx_keep:                        ; a command came before the code: send it
         GLO RF                  ; later
         PHI RKEY
+        GHI RSND                ; and end the click
+        LBNZ rx_wake
+        SOUND 1
         LBR rx_wake
 rx_after_tx:                    ; the line was low while a code went out
         BN1 rx_start_wait       ; high again: the 00h is over
@@ -737,6 +771,9 @@ c_wide: PLO RID                 ; 0 to 28
         ADD
         ADI lo(t_wide)
 c_note: PLO RTAB
+        LDI 0                   ; a note ends bells and beeps
+        PHI RSND
+        PLO RSND
         LDI hi(t_narrow)
         PHI RTAB
         LDA RTAB
@@ -751,7 +788,7 @@ c_bell: GHI RSND
         GLO RSND
         ANI 80h
         LBNZ c_queue
-        LDI 15
+        LDI 16                  ; keys_done takes one at once
         PHI RSND
         SOUND 2
         LBR cmd_end
@@ -764,7 +801,10 @@ c_queue:                        ; up to 15 bells wait
         LBR cmd_end
 c_beep: GHI RSND
         LBNZ cmd_end
-        LDI 3
+        GLO RSND
+        ANI 80h
+        LBNZ cmd_end
+        LDI 4                   ; keys_done takes one at once
         PHI RSND
         SOUND 2
 
@@ -1047,3 +1087,4 @@ t_wide:
         .db 20, 20, lo(e0)   ; 738.5 Hz, 338 cycles
         .db 18, 19, lo(e5)   ; 782.4 Hz, 319 cycles
         .db 17, 18, lo(e3)   ; 829.2 Hz, 301 cycles
+        .assert hi($ - 1), hi(t_narrow) ; c_note reads both tables in one page
