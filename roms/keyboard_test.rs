@@ -32,6 +32,12 @@ struct Key {
 }
 
 const SHIFT: Key = Key { row: 3, bit: 2 };
+const RIGHT_SHIFT: Key = Key { row: 11, bit: 7 };
+const TAB: Key = Key { row: 11, bit: 5 };
+const ESC: Key = Key { row: 12, bit: 6 };
+const SET_UP: Key = Key { row: 11, bit: 3 };
+const COPY: Key = Key { row: 6, bit: 0 };
+const BRK: Key = Key { row: 1, bit: 2 };
 const CTL: Key = Key { row: 12, bit: 4 };
 const CAPS: Key = Key { row: 10, bit: 4 };
 const A: Key = Key { row: 9, bit: 6 };
@@ -274,7 +280,11 @@ fn every_key_gives_its_code() {
             "{name}"
         );
     }
-    for (modifier, column, what) in [(CTL, 2, "Ctl"), (SHIFT, 3, "Shift")] {
+    for (modifier, column, what) in [
+        (CTL, 2, "Ctl"),
+        (SHIFT, 3, "Shift"),
+        (RIGHT_SHIFT, 3, "right Shift"),
+    ] {
         b.key(modifier, true);
         b.run_ms(60);
         for (k, name, codes) in &keys {
@@ -288,6 +298,31 @@ fn every_key_gives_its_code() {
         b.run_ms(60);
     }
     assert!(b.take().is_empty());
+}
+
+#[test]
+fn caps_with_ctl_alone_changes_nothing() {
+    let mut b = Bench::started();
+    b.run_ms(30);
+    let lit = b.kb.leds();
+    b.key(CTL, true);
+    b.run_ms(60);
+    assert!(b.tap(CAPS).is_empty());
+    b.run_ms(30);
+    assert_eq!(b.kb.leds(), lit, "Ctl CAPS");
+    b.key(SHIFT, true);
+    b.run_ms(60);
+    b.tap(CAPS);
+    b.run_ms(30);
+    assert_eq!(b.kb.leds(), lit & !0b10, "Shift Ctl CAPS: caps lock off");
+    b.key(CTL, false);
+    b.run_ms(60);
+    b.tap(CAPS);
+    b.run_ms(30);
+    assert_eq!(b.kb.leds(), lit, "Shift CAPS: caps lock on again");
+    b.key(SHIFT, false);
+    b.run_ms(60);
+    assert_eq!(b.tap(A), vec![0x41]);
 }
 
 #[test]
@@ -335,7 +370,22 @@ fn repeats_at_the_times_of_the_specification() {
 #[test]
 fn some_codes_do_not_repeat() {
     let mut b = Bench::started();
-    assert_eq!(b.hold(RET, 1500).len(), 1);
+    for k in [RET, TAB, ESC, SET_UP, BRK] {
+        assert_eq!(b.hold(k, 1500).len(), 1, "{k:?}");
+    }
+    b.key(CTL, true);
+    b.run_ms(60);
+    for k in [COPY, BRK, A] {
+        assert_eq!(b.hold(k, 1500).len(), 1, "Ctl {k:?}");
+    }
+    b.key(CTL, false);
+    b.run_ms(60);
+    assert!(b.hold(CAPS, 1500).is_empty()); // caps lock is off now
+    b.command(0x3c); // locked: one kept code, no repeats
+    b.hold(A, 1500);
+    b.command(0x3d);
+    b.run_ms(60);
+    assert_eq!(b.take(), vec![0x61]);
     b.command(0x89); // keys do not repeat
     assert_eq!(b.hold(A, 1500).len(), 1);
 }
@@ -429,6 +479,17 @@ fn ignores_bad_commands() {
     b.flush();
     b.run_ms(30);
     assert_eq!(b.kb.leds(), lit, "later than 6 ms after the 00h");
+    b.send(&[0]);
+    let n = b.line.len();
+    b.frame_in(0x3b, true);
+    let stop = b.line.len() - BIT as usize;
+    for level in b.line.range_mut(n.max(stop)..) {
+        *level = false;
+    }
+    b.idle(BIT);
+    b.flush();
+    b.run_ms(30);
+    assert_eq!(b.kb.leds(), lit, "a stop bit of 0");
     b.command(0x3b);
     b.run_ms(30);
     assert_ne!(b.kb.leds(), lit);
@@ -519,14 +580,14 @@ fn rings_the_bell_as_often_as_asked() {
     let s = sounds(&b.edges);
     assert_eq!(s.len(), 3, "{s:?}");
     for (_, d) in &s {
-        assert!((d - 309.0).abs() < 25.0, "a bell of {d} ms");
+        assert!((d - 309.0).abs() < 12.0, "a bell of {d} ms");
     }
     b.edges.clear();
     b.command(0x7f);
     b.run_ms(300);
     let s = sounds(&b.edges);
     assert_eq!(s.len(), 1, "{s:?}");
-    assert!((s[0].1 - 62.0).abs() < 25.0, "7Fh: {} ms", s[0].1);
+    assert!((s[0].1 - 62.0).abs() < 12.0, "7Fh: {} ms", s[0].1);
 }
 
 #[test]
