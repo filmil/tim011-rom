@@ -380,7 +380,15 @@ fn some_codes_do_not_repeat() {
     }
     b.key(CTL, false);
     b.run_ms(60);
-    assert!(b.hold(CAPS, 1500).is_empty()); // caps lock is off now
+    b.run_ms(30);
+    let before = b.kb.leds();
+    assert!(b.hold(CAPS, 1500).is_empty());
+    b.run_ms(30);
+    assert_eq!(
+        b.kb.leds(),
+        before & !0b10,
+        "CAPS held changes caps lock once"
+    );
     b.command(0x3c); // locked: one kept code, no repeats
     b.hold(A, 1500);
     b.command(0x3d);
@@ -607,4 +615,77 @@ fn beeps_or_clicks_for_each_key() {
     b.edges.clear();
     b.tap(A);
     assert!(b.edges.is_empty());
+}
+
+#[test]
+fn obeys_a_command_that_comes_during_the_first_ffh() {
+    // Find when the FFh starts, then send a command that overlaps it.
+    let mut b = Bench::new();
+    b.run_ms(900);
+    let start = b.sent[0].at;
+    for offset in [0u64, 50, 100, 150, 200, 250] {
+        let mut b = Bench::new();
+        b.idle(start + offset);
+        b.send(&[0, 0x3b]);
+        b.run_ms(1000);
+        assert_eq!(b.take(), vec![0xff], "offset {offset}");
+        b.run_ms(30);
+        assert_eq!(b.kb.leds(), 0b0001_0110, "offset {offset}");
+    }
+}
+
+#[test]
+fn obeys_a_command_while_a_whole_row_is_down() {
+    let mut b = Bench::started();
+    for bit in 0..8 {
+        b.key(Key { row: 0, bit }, true);
+    }
+    b.run_ms(60);
+    b.take();
+    for _ in 0..10 {
+        b.command(0x3b);
+        b.run_ms(30);
+        assert_eq!(b.kb.leds(), 0b0001_0110);
+        b.command(0x3d);
+        b.run_ms(30);
+        assert_eq!(b.kb.leds(), 0b0000_1010);
+        b.idle(MS * 7);
+    }
+}
+
+#[test]
+fn a_note_ends_the_bells() {
+    let mut b = Bench::started();
+    b.send(&[0, 0x40, 0, 0x40]);
+    b.flush();
+    b.run_ms(100);
+    b.command(0x56);
+    b.command(0x41);
+    b.edges.clear();
+    b.run_ms(800);
+    assert!(b.edges.is_empty(), "{:?}", sounds(&b.edges));
+    // And the beep of a key works at once.
+    b.tap(A);
+    assert_eq!(sounds(&b.edges).len(), 1);
+}
+
+#[test]
+fn a_code_found_before_a_lock_is_kept() {
+    let mut b = Bench::started();
+    // Press A, and lock the keyboard in the scan that finds it: the code
+    // waits, and the lock keeps it.
+    b.key(A, true);
+    b.send(&[0, 0x3c]);
+    b.run_ms(60);
+    b.key(A, false);
+    b.run_ms(60);
+    let early = b.take();
+    b.command(0x3d);
+    b.run_ms(60);
+    let late = b.take();
+    assert_eq!(
+        [early, late].concat(),
+        vec![0x41],
+        "one A, before or after the lock"
+    );
 }

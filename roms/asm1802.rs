@@ -492,10 +492,16 @@ fn byte(v: i64) -> Result<u8, String> {
     }
 }
 
-/// Sets a symbol with `=` or `.equ`; in the first pass it must be new.
+/// Sets a symbol with `=` or `.equ`: in the first pass it must be new, and
+/// in the second it must keep its value.
 fn define(symbols: &mut HashMap<String, i64>, name: &str, v: i64, pass: u32) -> Result<(), String> {
-    if symbols.insert(name.to_string(), v).is_some() && pass == 1 {
+    let old = symbols.insert(name.to_string(), v);
+    if pass == 1 && old.is_some() {
         return Err(format!("{name} is defined twice"));
+    }
+    if pass == 2 && old != Some(v) {
+        // A use before the definition read the value of the first pass.
+        return Err(format!("{name} changed between the passes"));
     }
     Ok(())
 }
@@ -575,7 +581,12 @@ pub fn assemble(source: &str, size: usize) -> Result<Output, String> {
                         // A fill byte, such as NOP, for code that runs into it.
                         Some(f) => {
                             let f = ev.eval(f).map_err(|e| err(line, e))?;
-                            bytes = vec![byte(f).map_err(|e| err(line, e))?; gap as usize];
+                            let f = if pass == 2 {
+                                byte(f).map_err(|e| err(line, e))?
+                            } else {
+                                0
+                            };
+                            bytes = vec![f; gap as usize];
                         }
                         None => {
                             here += gap;
@@ -595,9 +606,12 @@ pub fn assemble(source: &str, size: usize) -> Result<Output, String> {
                     if ops.len() != 2 {
                         return Err(err(line, ".assert takes two values"));
                     }
+                    if pass == 1 {
+                        continue;
+                    }
                     let a = ev.eval(&ops[0]).map_err(|e| err(line, e))?;
                     let b = ev.eval(&ops[1]).map_err(|e| err(line, e))?;
-                    if pass == 2 && a != b {
+                    if a != b {
                         return Err(err(line, format!("{a:X}h is not {b:X}h")));
                     }
                     continue;
@@ -627,7 +641,12 @@ pub fn assemble(source: &str, size: usize) -> Result<Output, String> {
                     if n < 0 {
                         return Err(err(line, "a negative count"));
                     }
-                    bytes = vec![byte(v).map_err(|e| err(line, e))?; n as usize];
+                    let v = if pass == 2 {
+                        byte(v).map_err(|e| err(line, e))?
+                    } else {
+                        0
+                    };
+                    bytes = vec![v; n as usize];
                 }
                 _ => {
                     let &(_, op, kind, c) = OPS
@@ -802,6 +821,23 @@ mod tests {
     fn refuses_a_symbol_defined_twice() {
         assert!(assemble("N = 1\nN = 2", 16).is_err());
         assert!(assemble("x: .db 1\nx = 2", 16).is_err());
+        assert!(assemble(".equ N, 1\n.equ N, 2", 16).is_err());
+    }
+
+    #[test]
+    fn refuses_a_symbol_that_changes_between_the_passes() {
+        assert!(assemble(".db N\nN = later\nlater: .db 1", 16).is_err());
+    }
+
+    #[test]
+    fn takes_forward_symbols_in_fills_and_assertions() {
+        let i = assemble(
+            ".fill 2, later - 200\n.assert 10 / later, 0\n.org 250\nlater:",
+            256,
+        )
+        .unwrap()
+        .image;
+        assert_eq!(&i[..2], &[50, 50]);
     }
 
     #[test]
